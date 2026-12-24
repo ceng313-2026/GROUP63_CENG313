@@ -172,12 +172,61 @@ def add_kinematics(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def build_player_table(inp: pd.DataFrame, only_to_predict: bool = True) -> pd.DataFrame:
+def add_interactions(last: pd.DataFrame) -> pd.DataFrame:
+    """Describe each player relative to the other players of the same play.
+
+    ``last`` must hold *all* players of a play (one row each, at the last
+    pre-pass frame), so call this before filtering on ``player_to_predict``.
+    Differences are always "other minus me".
+
+    * ``tr_*``: targeted receiver (zero for the receiver himself)
+    * ``opp_*``: nearest opponent, plus opponents within 5 yards
+    * ``ball_rank``: rank by distance to the landing spot within the own team
+    * ``opp_ball_dist``: distance from the landing spot to the closest opponent
+    * ``cv_miss_*``: ball minus the constant-velocity position at arrival
+    """
+    last = last.reset_index(drop=True)
+    x, y, vx, vy = (last[c].to_numpy(np.float64) for c in ["x", "y", "vx", "vy"])
+    off = last["is_offense"].to_numpy() == 1
+    target = last["role_id"].to_numpy() == ROLE_MAP["Targeted Receiver"]
+    ball = last["dist_ball"].to_numpy(np.float64)
+
+    cols = {c: np.full(len(last), np.nan) for c in INTERACTION_PLAYER_FEATURES}
+    for idx in last.groupby(PLAY_KEYS, sort=False).indices.values():
+        tr = idx[target[idx]]
+        if len(tr):
+            j = tr[0]
+            cols["tr_dx"][idx], cols["tr_dy"][idx] = x[j] - x[idx], y[j] - y[idx]
+            cols["tr_dvx"][idx], cols["tr_dvy"][idx] = vx[j] - vx[idx], vy[j] - vy[idx]
+            cols["tr_dist"][idx] = np.hypot(x[j] - x[idx], y[j] - y[idx])
+            cols["tr_ball_dist"][idx] = ball[j]
+        for me, opp in [(idx[off[idx]], idx[~off[idx]]), (idx[~off[idx]], idx[off[idx]])]:
+            if not len(me):
+                continue
+            cols["ball_rank"][me] = ball[me].argsort().argsort()
+            if not len(opp):
+                continue
+            d = np.hypot(x[opp][None, :] - x[me][:, None], y[opp][None, :] - y[me][:, None])
+            j = opp[d.argmin(axis=1)]
+            cols["opp_dx"][me], cols["opp_dy"][me] = x[j] - x[me], y[j] - y[me]
+            cols["opp_dvx"][me], cols["opp_dvy"][me] = vx[j] - vx[me], vy[j] - vy[me]
+            cols["opp_dist"][me] = d.min(axis=1)
+            cols["opp_within5"][me] = (d < 5.0).sum(axis=1)
+            cols["opp_ball_dist"][me] = ball[opp].min()
+    T = last["flight_time"].to_numpy(np.float64)
+    cols["cv_miss_dx"] = last["dx_ball"].to_numpy() - vx * T
+    cols["cv_miss_dy"] = last["dy_ball"].to_numpy() - vy * T
+    for c, v in cols.items():
+        last[c] = v.astype(np.float32)
+    return last
+
+
+def build_player_table(inp: pd.DataFrame, only_to_predict: bool = True, interactions: bool = False) -> pd.DataFrame:
     """One row per player at the last pre-pass frame, with basic features.
 
-    The features are intentionally *simple* (kinematics, ball landing spot,
-    player attributes). Interaction features between players are left for the
-    proposed solution in Assignment 2.
+    By default only the *simple* features of Assignment 1 are built (kinematics,
+    ball landing spot, player attributes). ``interactions=True`` adds the
+    Assignment 2 features that relate each player to the others.
     """
     df = add_kinematics(normalize_direction(inp))
     last = df.groupby(PLAYER_KEYS, sort=False, observed=True).tail(1).copy()
@@ -208,6 +257,8 @@ def build_player_table(inp: pd.DataFrame, only_to_predict: bool = True) -> pd.Da
     last["x_from_los"] = last["x"] - last["los_x"]
     last["dist_sideline"] = np.minimum(last["y"], FIELD_Y - last["y"])
 
+    if interactions:
+        last = add_interactions(last)
     if only_to_predict:
         last = last[last["player_to_predict"].astype(bool)]
     return last.reset_index(drop=True)
@@ -222,6 +273,15 @@ PLAYER_FEATURES = [
 ]
 FRAME_FEATURES = ["frame_id", "t", "t_frac", "frames_left", "cv_dx", "cv_dy", "ball_dx_lin", "ball_dy_lin"]
 FEATURES = PLAYER_FEATURES + FRAME_FEATURES
+
+# Assignment 2: features that describe the other players of the play
+INTERACTION_PLAYER_FEATURES = [
+    "tr_dx", "tr_dy", "tr_dvx", "tr_dvy", "tr_dist", "tr_ball_dist",
+    "opp_dx", "opp_dy", "opp_dvx", "opp_dvy", "opp_dist", "opp_within5", "opp_ball_dist",
+    "ball_rank", "cv_miss_dx", "cv_miss_dy",
+]
+INTERACTION_FRAME_FEATURES = ["tr_path_dx", "tr_path_dy"]
+INTERACTION_FEATURES = INTERACTION_PLAYER_FEATURES + INTERACTION_FRAME_FEATURES
 
 
 def expand_to_frames(players: pd.DataFrame, frames: Optional[pd.DataFrame] = None) -> pd.DataFrame:
@@ -244,12 +304,44 @@ def expand_to_frames(players: pd.DataFrame, frames: Optional[pd.DataFrame] = Non
     rows["cv_dy"] = rows["vy"] * t
     rows["ball_dx_lin"] = rows["dx_ball"] * np.minimum(rows["t_frac"], 1.0)
     rows["ball_dy_lin"] = rows["dy_ball"] * np.minimum(rows["t_frac"], 1.0)
+    if "tr_dx" in rows:
+        # where the targeted receiver would be (on a straight line to the ball), relative to this player's start
+        f = np.minimum(rows["t_frac"], 1.0)
+        rows["tr_path_dx"] = (1 - f) * rows["tr_dx"] + f * rows["dx_ball"]
+        rows["tr_path_dy"] = (1 - f) * rows["tr_dy"] + f * rows["dy_ball"]
     return rows
 
 
-def build_training_frame(inp: pd.DataFrame, out: pd.DataFrame) -> pd.DataFrame:
+# --------------------------------------------------------------------------- mirror augmentation
+_MIRROR_FIELD = ["y", "ball_land_y", "y_true"]
+_MIRROR_ANGLE = ["dir", "o", "angle_to_ball"]
+_MIRROR_NEGATE = ["vy", "vy_pos", "ay_est", "dir_change5", "dy_ball", "cv_dy", "ball_dy_lin",
+                  "tr_dy", "tr_dvy", "opp_dy", "opp_dvy", "cv_miss_dy", "tr_path_dy"]
+
+
+def mirror_y(rows: pd.DataFrame) -> pd.DataFrame:
+    """Reflect rows across the long axis of the field (y -> 53.3 - y).
+
+    Football is symmetric left/right, so the mirrored play is an equally valid
+    example. With NGS angles (0 deg = +y, clockwise) a reflection in y maps an
+    angle a to 180 - a. The transform is its own inverse.
+    """
+    rows = rows.copy()
+    for c in _MIRROR_FIELD:
+        if c in rows:
+            rows[c] = FIELD_Y - rows[c]
+    for c in _MIRROR_ANGLE:
+        if c in rows:
+            rows[c] = (180.0 - rows[c]) % 360.0
+    for c in _MIRROR_NEGATE:
+        if c in rows:
+            rows[c] = -rows[c]
+    return rows
+
+
+def build_training_frame(inp: pd.DataFrame, out: pd.DataFrame, interactions: bool = False) -> pd.DataFrame:
     """Join the player table with the post-pass targets (in the normalized frame)."""
-    players = build_player_table(inp)
+    players = build_player_table(inp, interactions=interactions)
     rows = expand_to_frames(players, frames=out)
     tx, ty = flip_xy(out["x"].to_numpy(), out["y"].to_numpy(), rows["is_left"].to_numpy())
     rows["x_true"] = tx.astype(np.float32)
