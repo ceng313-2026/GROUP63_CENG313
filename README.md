@@ -4,7 +4,8 @@
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
 **Current Kaggle score:** private RMSE **0.68028** (late submission – the competition is closed, so the score is
-not ranked on the leaderboard). Best cross-validated baseline: **0.732** yd (GBDT residual).
+not ranked on the leaderboard). Best cross-validated model so far: **0.681** yd (GBDT + interaction features + mirroring,
+Assignment 2 – not submitted to Kaggle yet).
 
 ## Team
 | Name | Student ID | GitHub |
@@ -38,11 +39,11 @@ GROUP63_CENG313/
 ├── requirements.txt                 # Python packages used
 ├── .gitignore                       # excludes data/
 ├── assignment1_eda_baseline.ipynb   # Assignment 1: EDA & baselines (executed in Colab, outputs saved)
-├── assignment2_solution.ipynb       # Assignment 2: improved solution (due 30 Dec)
+├── assignment2_solution.ipynb       # Assignment 2: improved solution (in progress, due 30 Dec)
 ├── src/
 │   ├── __init__.py                  # empty, makes src importable
 │   ├── data.py                      # loading, direction normalization, preprocessing / feature tables
-│   ├── models.py                    # baseline models with a common fit/predict interface
+│   ├── models.py                    # baselines and Assignment 2 models, common fit/predict interface
 │   └── utils.py                     # metric, game-grouped cross-validation, plotting
 ├── data/                            # NOT committed – competition data is downloaded here (see below)
 ├── submissions/                     # Kaggle submission score screenshots
@@ -111,6 +112,18 @@ Main EDA findings
 - Constant velocity is accurate for ~5 frames; afterwards defenders deviate more than receivers (they react to the throw).
 - Passes longer than 2 s are ~20% of the rows but ~70% of the squared error of the best baseline.
 
+## Results – Assignment 2 (in progress)
+Same trees, hyperparameters and folds as B7; only the two additions change ([notebook](assignment2_solution.ipynb)).
+
+| Model | OOF RMSE | vs baseline |
+|---|---|---|
+| B7 baseline (re-run in the same environment) | 0.737 | – |
+| + interaction features (receiver, nearest opponent, race to the ball) | 0.698 | -5.4% |
+| + mirror augmentation (y → 53.3 − y, both views averaged) | 0.723 | -1.9% |
+| + both | **0.681** | **-7.7%** |
+
+![Ablation](reports/figures/11_a2_ablation.png)
+
 ## Progress log
 | Date | Work |
 |---|---|
@@ -118,6 +131,7 @@ Main EDA findings
 | 2026-11-10 | Group details; notebook executed in Google Colab (results updated: GBDT 0.732, Ridge 0.907) |
 | 2026-11-10 | Kaggle notebook fixed for the new data mount path; first late submission (private RMSE 0.680) |
 | 2026-11-12 | Moved to the `ceng313-2026` organization; notebook reorganized into the 7 required sections (duplicates, outliers, target distribution, preprocessing rationale, Kaggle submission); score screenshot in `submissions/` |
+| 2026-12-24 | Assignment 2 started: interaction features and mirror augmentation, ablation against B7 (OOF RMSE 0.737 → 0.681) |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
