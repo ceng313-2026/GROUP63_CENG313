@@ -20,7 +20,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .data import FEATURES, FIELD_X, FIELD_Y
+from .data import FEATURES, FIELD_X, FIELD_Y, INTERACTION_FEATURES, mirror_y
 
 Pred = Tuple[np.ndarray, np.ndarray]
 
@@ -230,3 +230,36 @@ class GBDTResidual(_ResidualModel):
 
 ALL_BASELINES = [LastPosition, ConstantVelocity, ConstantAcceleration, DampedVelocity, StraightToBall,
                  RolePhysicsBlend, RidgeResidual, GBDTResidual]
+
+
+# --------------------------------------------------------------------------- Assignment 2 models
+class GBDTPlus(GBDTResidual):
+    """The Assignment 1 GBDT with two optional additions.
+
+    * ``interactions``: use the features about the other players (the rows must
+      be built with ``interactions=True``).
+    * ``mirror``: train on every play and its mirror image, and average the
+      predictions of the original and the mirrored view.
+
+    With both switched off this is exactly the B7 baseline, which makes the
+    ablation in Assignment 2 a fair comparison.
+    """
+    name = "GBDT+"
+
+    def __init__(self, interactions: bool = True, mirror: bool = True, **params):
+        super().__init__(**params)
+        self.mirror = mirror
+        self.features = FEATURES + (INTERACTION_FEATURES if interactions else [])
+
+    def fit(self, rows):
+        if self.mirror:
+            cols = self.features + ["x_true", "y_true"]
+            rows = pd.concat([rows[cols], mirror_y(rows[cols])], ignore_index=True)
+        return super().fit(rows)
+
+    def predict(self, rows):
+        px, py = super().predict(rows)
+        if self.mirror:
+            mx, my = super().predict(mirror_y(rows[self.features]))
+            px, py = (px + mx) / 2, (py + FIELD_Y - my) / 2
+        return px, py
