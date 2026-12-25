@@ -4,7 +4,7 @@
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
 **Current Kaggle score:** private RMSE **0.68028** (late submission – the competition is closed, so the score is
-not ranked on the leaderboard). Best cross-validated model so far: **0.681** yd (GBDT + interaction features + mirroring,
+not ranked on the leaderboard). Best cross-validated model so far: **0.630** yd (LightGBM with a velocity target,
 Assignment 2 – not submitted to Kaggle yet).
 
 ## Team
@@ -124,6 +124,20 @@ Same trees, hyperparameters and folds as B7; only the two additions change ([not
 
 ![Ablation](reports/figures/11_a2_ablation.png)
 
+Then LightGBM with a velocity target (residual / t), hyperparameters tuned on one split by game, and smoothed paths:
+
+| Model | OOF RMSE | without the 2 plays > 4 s |
+|---|---|---|
+| B7 baseline | 0.737 | 0.672 |
+| GBDT + interactions + mirroring | 0.681 | 0.632 |
+| LightGBM velocity, no clamp for very long flights | 0.659 | 0.606 |
+| LightGBM velocity | 0.631 | 0.606 |
+| LightGBM velocity + path smoothing | **0.630** | **0.606** |
+
+Two of the 14,108 plays stay in the air longer than 4 s and cause 14% of the squared error of the GBDT model, so both scores are reported.
+
+![LightGBM and smoothing](reports/figures/12_a2_lightgbm_smoothing.png)
+
 ## Progress log
 | Date | Work |
 |---|---|
@@ -132,6 +146,7 @@ Same trees, hyperparameters and folds as B7; only the two additions change ([not
 | 2026-11-10 | Kaggle notebook fixed for the new data mount path; first late submission (private RMSE 0.680) |
 | 2026-11-12 | Moved to the `ceng313-2026` organization; notebook reorganized into the 7 required sections (duplicates, outliers, target distribution, preprocessing rationale, Kaggle submission); score screenshot in `submissions/` |
 | 2026-12-24 | Assignment 2 started: interaction features and mirror augmentation, ablation against B7 (OOF RMSE 0.737 → 0.681) |
+| 2026-12-25 | LightGBM with velocity target and clamp for very long flights, hyperparameter tuning, path smoothing (OOF RMSE 0.681 → 0.630) |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
