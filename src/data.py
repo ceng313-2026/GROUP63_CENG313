@@ -347,3 +347,32 @@ def build_training_frame(inp: pd.DataFrame, out: pd.DataFrame, interactions: boo
     rows["x_true"] = tx.astype(np.float32)
     rows["y_true"] = ty.astype(np.float32)
     return rows
+
+
+# --------------------------------------------------------------------------- very long flights
+def clamp_long_flights(rows: pd.DataFrame, max_frames: int = 40) -> pd.DataFrame:
+    """Treat flights longer than ``max_frames`` as if they lasted ``max_frames``.
+
+    Only 2 of the 14,108 training plays stay in the air longer than 4 s (55 and
+    94 frames), so nothing can be learned there and constant velocity runs off
+    the field. After the clamp a player keeps the position predicted for
+    ``max_frames`` until the ball arrives. All other rows are unchanged.
+    """
+    long = rows["num_frames_output"].to_numpy() > max_frames
+    if not long.any():
+        return rows
+    rows = rows.copy()
+    n = np.minimum(rows["num_frames_output"].to_numpy(np.float64), max_frames)
+    f = np.minimum(rows["frame_id"].to_numpy(np.float64), max_frames)
+    new = {"num_frames_output": n, "frame_id": f, "flight_time": n * DT, "t": f * DT, "t_frac": f / n,
+           "frames_left": n - f, "req_speed": rows["dist_ball"] / (n * DT),
+           "cv_dx": rows["vx"] * f * DT, "cv_dy": rows["vy"] * f * DT,
+           "ball_dx_lin": rows["dx_ball"] * f / n, "ball_dy_lin": rows["dy_ball"] * f / n}
+    if "tr_dx" in rows:
+        new.update({"cv_miss_dx": rows["dx_ball"] - rows["vx"] * n * DT,
+                    "cv_miss_dy": rows["dy_ball"] - rows["vy"] * n * DT,
+                    "tr_path_dx": (1 - f / n) * rows["tr_dx"] + f / n * rows["dx_ball"],
+                    "tr_path_dy": (1 - f / n) * rows["tr_dy"] + f / n * rows["dy_ball"]})
+    for c, v in new.items():
+        rows[c] = np.where(long, np.asarray(v), rows[c].to_numpy())
+    return rows

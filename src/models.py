@@ -20,7 +20,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .data import FEATURES, FIELD_X, FIELD_Y, INTERACTION_FEATURES, mirror_y
+from .data import FEATURES, FIELD_X, FIELD_Y, INTERACTION_FEATURES, PLAYER_KEYS, clamp_long_flights, mirror_y
 
 Pred = Tuple[np.ndarray, np.ndarray]
 
@@ -263,3 +263,81 @@ class GBDTPlus(GBDTResidual):
             mx, my = super().predict(mirror_y(rows[self.features]))
             px, py = (px + mx) / 2, (py + FIELD_Y - my) / 2
         return px, py
+
+
+class LGBMVelocity(BaselineModel):
+    """LightGBM that corrects the average velocity instead of the position.
+
+        x(t) = x0 + t * (vx + g_x(features)),   y(t) = y0 + t * (vy + g_y(features))
+
+    The target is the constant-velocity residual divided by t, and every row is
+    weighted by t^2, so the squared error being minimised is still the squared
+    position error. The division makes frames of short and long flights
+    comparable for the trees. Interaction features and mirroring as in GBDTPlus.
+    ``max_frames`` clamps very long flights (None switches it off).
+    """
+    name = "LightGBM velocity"
+    trainable = True
+    features = FEATURES + INTERACTION_FEATURES
+
+    def __init__(self, n_estimators: int = 800, max_frames: Optional[int] = 40, random_state: int = 42, **params):
+        self.n_estimators = n_estimators
+        self.max_frames = max_frames
+        self.params = {**dict(objective="l2", learning_rate=0.05, num_leaves=63, min_data_in_leaf=2000, lambda_l2=1.0,
+                              feature_fraction=0.7, bagging_fraction=0.7, bagging_freq=1, seed=random_state,
+                              deterministic=True, force_row_wise=True, verbosity=-1), **params}
+
+    def _X(self, rows):
+        return rows[self.features].to_numpy(np.float32)
+
+    def fit(self, rows):
+        import lightgbm as lgb
+        rows = rows[self.features + ["x_true", "y_true"]]
+        if self.max_frames:
+            rows = clamp_long_flights(rows[rows["frame_id"] <= self.max_frames], self.max_frames)
+        rows = pd.concat([rows, mirror_y(rows)], ignore_index=True)
+        X, t = self._X(rows), rows["t"].to_numpy(np.float64)
+        self.models = []
+        for c in "xy":
+            target = (rows[f"{c}_true"] - rows[c] - rows[f"cv_d{c}"]).to_numpy(np.float64) / t
+            self.models.append(lgb.train(self.params, lgb.Dataset(X, target, weight=t ** 2), self.n_estimators))
+        return self
+
+    def predict(self, rows, num_iteration: Optional[int] = None):
+        rows = rows[self.features]
+        if self.max_frames:
+            rows = clamp_long_flights(rows, self.max_frames)
+        X, Xm, t = self._X(rows), self._X(mirror_y(rows)), rows["t"].to_numpy(np.float64)
+        gx, gy = (m.predict(X, num_iteration=num_iteration) for m in self.models)
+        mx, my = (m.predict(Xm, num_iteration=num_iteration) for m in self.models)
+        return _clip(rows["x"] + rows["cv_dx"] + t * (gx + mx) / 2, rows["y"] + rows["cv_dy"] + t * (gy - my) / 2)
+
+
+# --------------------------------------------------------------------------- path smoothing
+def smooth_paths(rows: pd.DataFrame, x_pred, y_pred, lam: float) -> Pred:
+    """Smooth the predicted path of every player over time.
+
+    With r the predicted deviation from constant velocity, we solve
+
+        min_z  sum_t (z_t - r_t)^2 + lam * sum_t (z_{t+1} - 2 z_t + z_{t-1})^2
+
+    (a Whittaker smoother). The penalty is on the second difference, i.e. on
+    sudden changes of velocity. The two frames before the first prediction are
+    fixed to z = 0, so the path leaves the last known position with the last
+    known velocity. ``rows`` must hold complete paths (frames 1..n).
+    """
+    order = np.lexsort([rows["frame_id"].to_numpy()] + [rows[k].to_numpy() for k in PLAYER_KEYS[::-1]])
+    keys = rows[PLAYER_KEYS].to_numpy()[order]
+    starts = np.flatnonzero(np.r_[True, (keys[1:] != keys[:-1]).any(axis=1)])
+    lengths = np.diff(np.r_[starts, len(order)])
+    base = np.column_stack([rows["x"] + rows["cv_dx"], rows["y"] + rows["cv_dy"]]).astype(np.float64)
+    r = (np.column_stack([x_pred, y_pred]) - base)[order]
+    z = np.empty_like(r)
+    for n in np.unique(lengths):
+        idx = starts[lengths == n][:, None] + np.arange(n)
+        D2 = np.diff(np.eye(n + 2), n=2, axis=0)[:, 2:]      # columns of the two fixed frames dropped (z = 0)
+        S = np.linalg.inv(np.eye(n) + lam * D2.T @ D2)
+        z[idx] = np.einsum("ij,pjc->pic", S, r[idx])
+    out = np.empty_like(z)
+    out[order] = z
+    return _clip(base[:, 0] + out[:, 0], base[:, 1] + out[:, 1])
