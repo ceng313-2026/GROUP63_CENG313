@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from sklearn.model_selection import GroupKFold
 
-from .data import FIELD_X, FIELD_Y, PLAY_KEYS
+from .data import DT, FIELD_X, FIELD_Y, PLAYER_KEYS
 
 
 # --------------------------------------------------------------------------- metric
@@ -24,6 +24,18 @@ def rmse_by(rows: pd.DataFrame, x_pred, y_pred, by) -> pd.Series:
     """RMSE broken down by one or more columns of ``rows``."""
     se = ((rows["x_true"].to_numpy() - x_pred) ** 2 + (rows["y_true"].to_numpy() - y_pred) ** 2) / 2.0
     return pd.Series(se, index=rows.index).groupby([rows[b] for b in np.atleast_1d(by)], observed=True).mean() ** 0.5
+
+
+def path_roughness(rows: pd.DataFrame, x, y) -> float:
+    """Median acceleration (yd/s^2) implied by paths, from second differences between consecutive frames."""
+    d = pd.DataFrame({"x": np.asarray(x), "y": np.asarray(y), "f": rows["frame_id"].to_numpy()})
+    for k in PLAYER_KEYS:
+        d[k] = rows[k].to_numpy()
+    d = d.sort_values(PLAYER_KEYS + ["f"])
+    g = d.groupby(PLAYER_KEYS, sort=False)
+    ax = d["x"] - 2 * g["x"].shift(1) + g["x"].shift(2)
+    ay = d["y"] - 2 * g["y"].shift(1) + g["y"].shift(2)
+    return float(np.nanmedian(np.hypot(ax, ay)) / DT ** 2)
 
 
 # --------------------------------------------------------------------------- validation
