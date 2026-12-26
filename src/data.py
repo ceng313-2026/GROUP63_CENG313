@@ -376,3 +376,58 @@ def clamp_long_flights(rows: pd.DataFrame, max_frames: int = 40) -> pd.DataFrame
     for c, v in new.items():
         rows[c] = np.where(long, np.asarray(v), rows[c].to_numpy())
     return rows
+
+
+# --------------------------------------------------------------------------- sequences for the GRU
+SEQ_CHANNELS = ["dx", "dy", "vx", "vy", "o_sin", "o_cos", "ball_dx", "ball_dy",
+                "tr_dx", "tr_dy", "tr_vx", "tr_vy", "opp_dx", "opp_dy", "opp_vx", "opp_vy", "valid"]
+SEQ_MIRROR = np.array([-1.0 if c.endswith(("dy", "vy", "o_cos")) else 1.0 for c in SEQ_CHANNELS], dtype=np.float32)
+
+
+def build_sequences(inp: pd.DataFrame, n_frames: int = 20) -> dict:
+    """Pre-pass movement of every player to predict: the last ``n_frames`` frames before the throw.
+
+    Channels per frame: position relative to the player's own last position,
+    velocity, body orientation, vector to the landing spot, and the relative
+    position and the velocity of the targeted receiver and of the nearest
+    opponent (the one who is nearest at the throw, followed back in time).
+    ``valid`` is 0 where a track is shorter than ``n_frames``; those frames are
+    zero and come first. Returns ``keys`` (one row per player, ``PLAYER_KEYS``)
+    and ``x`` with shape (players, n_frames, channels).
+    """
+    df = add_kinematics(normalize_direction(inp))
+    codes = df.groupby(PLAYER_KEYS, sort=False, observed=True).ngroup().to_numpy()
+    last_frame = df.groupby(codes)["frame_id"].transform("max").to_numpy()
+    back = last_frame - df["frame_id"].to_numpy()
+    keep = back < n_frames
+    o = np.deg2rad(df["o"].to_numpy(np.float64))
+    values = np.column_stack([df["x"], df["y"], df["vx"], df["vy"], np.sin(o), np.cos(o)]).astype(np.float32)
+    tracks = np.zeros((codes.max() + 1, n_frames, 6), np.float32)
+    valid = np.zeros((codes.max() + 1, n_frames), np.float32)
+    tracks[codes[keep], n_frames - 1 - back[keep]] = values[keep]
+    valid[codes[keep], n_frames - 1 - back[keep]] = 1.0
+
+    info = df.drop_duplicates(PLAYER_KEYS)                    # same order as the codes
+    off = info["player_side"].astype(str).to_numpy() == "Offense"
+    target = info["player_role"].astype(str).to_numpy() == "Targeted Receiver"
+    predict = info["player_to_predict"].to_numpy(bool)
+    end = tracks[:, -1, :2]
+    tr, opp = np.full(len(info), -1), np.full(len(info), -1)
+    for idx in info.reset_index(drop=True).groupby(PLAY_KEYS, sort=False).indices.values():
+        if target[idx].any():
+            tr[idx] = idx[target[idx]][0]
+        for me, other in [(idx[off[idx]], idx[~off[idx]]), (idx[~off[idx]], idx[off[idx]])]:
+            if len(me) and len(other):
+                d = np.linalg.norm(end[me][:, None] - end[other][None], axis=2)
+                opp[me] = other[d.argmin(axis=1)]
+
+    me = np.flatnonzero(predict)
+    own, ok = tracks[me], valid[me]
+    ball = info[["ball_land_x", "ball_land_y"]].to_numpy(np.float32)[me]
+    parts = [own[:, :, :2] - own[:, -1:, :2], own[:, :, 2:6], ball[:, None] - own[:, :, :2]]
+    for who in (tr[me], opp[me]):
+        there = (ok * valid[who] * (who >= 0)[:, None])[:, :, None]
+        parts += [(tracks[who][:, :, :2] - own[:, :, :2]) * there, tracks[who][:, :, 2:4] * there]
+    x = np.concatenate(parts, axis=2) * ok[:, :, None]
+    return {"keys": info[PLAYER_KEYS].iloc[me].reset_index(drop=True),
+            "x": np.concatenate([x, ok[:, :, None]], axis=2).astype(np.float32)}
