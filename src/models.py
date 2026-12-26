@@ -20,7 +20,8 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from .data import FEATURES, FIELD_X, FIELD_Y, INTERACTION_FEATURES, PLAYER_KEYS, clamp_long_flights, mirror_y
+from .data import (DT, FEATURES, FIELD_X, FIELD_Y, INTERACTION_FEATURES, PLAYER_KEYS, POSITIONS, SEQ_MIRROR,
+                   clamp_long_flights, mirror_y)
 
 Pred = Tuple[np.ndarray, np.ndarray]
 
@@ -341,3 +342,161 @@ def smooth_paths(rows: pd.DataFrame, x_pred, y_pred, lam: float) -> Pred:
     out = np.empty_like(z)
     out[order] = z
     return _clip(base[:, 0] + out[:, 0], base[:, 1] + out[:, 1])
+
+
+# --------------------------------------------------------------------------- sequence model
+class GRUTrajectory(BaselineModel):
+    """GRU encoder-decoder that predicts a whole path at once (PyTorch).
+
+    The encoder reads the pre-pass movement (``data.build_sequences``). Its last
+    state and the player's features at the throw initialise the decoder, which
+    walks through the output frames and emits a velocity correction per frame.
+    Positions are the running sum of the velocities, so paths are smooth by
+    construction. The loss is the squared position error, i.e. the metric.
+    Every batch is mirrored (y -> -y) with probability 1/2 per player; at
+    prediction time both views are averaged.
+    """
+    name = "GRU"
+    trainable = True
+    # player features at the throw: (even under mirroring, odd under mirroring)
+    EVEN = ["x", "s", "a", "vx", "vx_pos", "ax_est", "s_change5", "flight_time", "ball_land_x", "dx_ball", "dist_ball",
+            "dir_vs_ball", "o_vs_ball", "req_speed", "closing_speed", "height_in", "player_weight", "age", "x_from_los",
+            "dist_sideline", "tr_dx", "tr_dvx", "tr_dist", "tr_ball_dist", "opp_dx", "opp_dvx", "opp_dist", "opp_within5",
+            "opp_ball_dist", "ball_rank", "cv_miss_dx"]
+    ODD = ["y", "vy", "vy_pos", "ay_est", "dir_change5", "ball_land_y", "dy_ball", "tr_dy", "tr_dvy", "opp_dy", "opp_dvy",
+           "cv_miss_dy"]
+    STEP_EVEN = ["t", "t_frac", "frames_left", "ball_dx_lin", "cv_dx", "tr_path_dx"]
+    STEP_ODD = ["ball_dy_lin", "cv_dy", "tr_path_dy"]
+
+    def __init__(self, sequences: dict, hidden: int = 128, epochs: int = 30, batch_size: int = 256, lr: float = 2e-3,
+                 dropout: float = 0.1, max_frames: int = 40, seed: int = 42, verbose: bool = False):
+        self.sequences, self.hidden, self.epochs, self.batch_size = sequences, hidden, epochs, batch_size
+        self.lr, self.dropout, self.max_frames, self.seed, self.verbose = lr, dropout, max_frames, seed, verbose
+
+    # ---- rows -> arrays with one entry per player
+    def _arrays(self, rows, with_target):
+        original = rows[PLAYER_KEYS + ["frame_id"]].reset_index(drop=True)
+        rows = clamp_long_flights(rows.reset_index(drop=True), self.max_frames)
+        sample = original.groupby(PLAYER_KEYS, sort=False, observed=True).ngroup().to_numpy()
+        step = rows["frame_id"].to_numpy(int) - 1
+        first = np.unique(sample, return_index=True)[1]
+        head = rows.iloc[first]
+        idx = pd.MultiIndex.from_frame(self.sequences["keys"]).get_indexer(pd.MultiIndex.from_frame(head[PLAYER_KEYS]))
+        assert (idx >= 0).all(), "no pre-pass sequence for some players"
+        static = head[self.EVEN + self.ODD].to_numpy(np.float32)
+        for c in ["y", "ball_land_y"]:
+            static[:, (self.EVEN + self.ODD).index(c)] -= FIELD_Y / 2
+        roles = np.eye(4, dtype=np.float32)[head["role_id"].clip(0).to_numpy(int)]
+        pos = np.eye(len(POSITIONS), dtype=np.float32)[head["pos_id"].clip(0).to_numpy(int)]
+        steps = np.zeros((len(head), self.max_frames, len(self.STEP_EVEN + self.STEP_ODD)), np.float32)
+        steps[sample, step] = rows[self.STEP_EVEN + self.STEP_ODD].to_numpy(np.float32)
+        out = {"seq": self.sequences["x"][idx], "static": np.nan_to_num(static), "cat": np.hstack([roles, pos]),
+               "steps": steps, "n": head["num_frames_output"].to_numpy(int)}
+        if with_target:
+            keep = original["frame_id"].to_numpy() <= self.max_frames
+            y = np.zeros((len(head), self.max_frames, 2), np.float32)
+            mask = np.zeros((len(head), self.max_frames), np.float32)
+            r = rows[keep]
+            y[sample[keep], step[keep]] = np.column_stack([r["x_true"] - r["x"] - r["cv_dx"], r["y_true"] - r["y"] - r["cv_dy"]])
+            mask[sample[keep], step[keep]] = 1.0
+            out.update(y=y, mask=mask)
+        return out, rows, sample, step
+
+    def _scale(self, a):
+        return {**a, "seq": a["seq"] / self.seq_std, "static": (a["static"] - self.st_mean) / self.st_std,
+                "steps": a["steps"] / self.step_std}
+
+    def _build(self):
+        import torch
+        from torch import nn
+        h, p = self.hidden, self.dropout
+        n_static = len(self.EVEN + self.ODD) + 4 + len(POSITIONS)
+        n_seq, n_step = self.sequences["x"].shape[2], len(self.STEP_EVEN + self.STEP_ODD)
+
+        class Net(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.encoder = nn.GRU(n_seq, h, batch_first=True)
+                self.context = nn.Sequential(nn.Linear(h + n_static, 2 * h), nn.ReLU(), nn.Dropout(p), nn.Linear(2 * h, h), nn.ReLU())
+                self.init = nn.Linear(h, h)
+                self.decoder = nn.GRU(n_step + h, h, batch_first=True)
+                self.head = nn.Sequential(nn.Linear(2 * h, h), nn.ReLU(), nn.Linear(h, 2))
+
+            def forward(self, seq, static, steps):
+                _, e = self.encoder(seq)
+                c = self.context(torch.cat([e[-1], static], 1))
+                c_t = c[:, None].expand(-1, steps.shape[1], -1)
+                d, _ = self.decoder(torch.cat([steps, c_t], 2), torch.tanh(self.init(c))[None])
+                return torch.cumsum(self.head(torch.cat([d, c_t], 2)), 1) * DT      # velocity correction -> displacement
+
+        return Net()
+
+    def _signs(self, device):
+        import torch
+        st = [1.0] * len(self.EVEN) + [-1.0] * len(self.ODD) + [1.0] * (4 + len(POSITIONS))
+        sp = [1.0] * len(self.STEP_EVEN) + [-1.0] * len(self.STEP_ODD)
+        return [torch.tensor(np.asarray(v, np.float32), device=device) for v in (SEQ_MIRROR, st, sp, [1.0, -1.0])]
+
+    def fit(self, rows):
+        import torch
+        torch.manual_seed(self.seed)
+        rng = np.random.default_rng(self.seed)
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        a, *_ = self._arrays(rows, with_target=True)
+        # odd features keep mean 0 so that mirroring stays a pure change of sign
+        self.seq_std = np.sqrt((a["seq"] ** 2).mean((0, 1))) + 1e-6
+        self.st_mean = np.r_[a["static"][:, :len(self.EVEN)].mean(0), np.zeros(len(self.ODD))].astype(np.float32)
+        self.st_std = np.sqrt(((a["static"] - self.st_mean) ** 2).mean(0)) + 1e-6
+        self.step_std = np.sqrt((a["steps"] ** 2).sum((0, 1)) / a["mask"].sum()) + 1e-6
+        a = self._scale(a)
+        T = {k: torch.tensor(v, dtype=torch.float32, device=self.device)
+             for k, v in {**a, "static": np.hstack([a["static"], a["cat"]])}.items() if k not in ("n", "cat")}
+        self.net = self._build().to(self.device)
+        s_seq, s_st, s_sp, s_y = self._signs(self.device)
+        n = len(a["n"])
+        per_epoch = int(np.ceil(n / self.batch_size))
+        opt = torch.optim.AdamW(self.net.parameters(), lr=self.lr, weight_decay=1e-2)
+        sched = torch.optim.lr_scheduler.OneCycleLR(opt, self.lr, total_steps=self.epochs * per_epoch, pct_start=0.15)
+        mean_frames = float(a["mask"].sum()) / n
+        self.history = []
+        for epoch in range(self.epochs):
+            self.net.train()
+            # batches of players with similar flight time, in random order (less padding)
+            order = np.argsort(a["n"] + rng.uniform(-2, 2, n))
+            total = 0.0
+            for b in rng.permutation(per_epoch):
+                i = order[b * self.batch_size:(b + 1) * self.batch_size]
+                m = int(a["n"][i].max())
+                i = torch.as_tensor(i, device=self.device)
+                flip = (torch.rand(len(i), 1, 1, device=self.device) < 0.5).float()
+                sign = lambda s: 1 - flip + flip * s
+                pred = self.net(T["seq"][i] * sign(s_seq), T["static"][i] * sign(s_st)[:, 0], T["steps"][i, :m] * sign(s_sp))
+                err = ((pred - T["y"][i, :m] * sign(s_y)) ** 2).sum(2) * T["mask"][i, :m]
+                loss = err.sum() / (len(i) * mean_frames)
+                opt.zero_grad()
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.net.parameters(), 1.0)
+                opt.step()
+                sched.step()
+                total += float(err.detach().sum())
+            self.history.append(float(np.sqrt(total / a["mask"].sum() / 2)))
+            if self.verbose:
+                print(f"    epoch {epoch + 1:>2}: train RMSE {self.history[-1]:.4f}", flush=True)
+        return self
+
+    def predict(self, rows):
+        import torch
+        a, clamped, sample, step = self._arrays(rows, with_target=False)
+        a = self._scale(a)
+        static = np.hstack([a["static"], a["cat"]]).astype(np.float32)
+        s_seq, s_st, s_sp, s_y = self._signs(self.device)
+        self.net.eval()
+        out = np.zeros((len(static), self.max_frames, 2), np.float64)
+        with torch.no_grad():
+            for i in np.array_split(np.arange(len(static)), max(1, len(static) // 1024)):
+                seq, st, sp = (torch.as_tensor(v[i].astype(np.float32), device=self.device) for v in (a["seq"], static, a["steps"]))
+                both = (self.net(seq, st, sp) + self.net(seq * s_seq, st * s_st, sp * s_sp) * s_y) / 2
+                out[i] = both.cpu().numpy()
+        z = out[sample, step]
+        return _clip(clamped["x"].to_numpy() + clamped["cv_dx"].to_numpy() + z[:, 0],
+                     clamped["y"].to_numpy() + clamped["cv_dy"].to_numpy() + z[:, 1])
