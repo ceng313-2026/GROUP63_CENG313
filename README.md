@@ -4,7 +4,7 @@
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
 **Current Kaggle score:** private RMSE **0.68028** (late submission – the competition is closed, so the score is
-not ranked on the leaderboard). Best cross-validated model so far: **0.630** yd (LightGBM with a velocity target,
+not ranked on the leaderboard). Best cross-validated model so far: **0.588** yd (GRU encoder-decoder,
 Assignment 2 – not submitted to Kaggle yet).
 
 ## Team
@@ -138,6 +138,15 @@ Two of the 14,108 plays stay in the air longer than 4 s and cause 14% of the squ
 
 ![LightGBM and smoothing](reports/figures/12_a2_lightgbm_smoothing.png)
 
+Finally a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw and predicts the whole path at once:
+
+| Model | OOF RMSE | without the 2 plays > 4 s |
+|---|---|---|
+| LightGBM velocity + path smoothing | 0.630 | 0.606 |
+| GRU encoder-decoder | **0.588** | **0.543** |
+
+![Error analysis](reports/figures/13_a2_error_analysis.png)
+
 ## Progress log
 | Date | Work |
 |---|---|
@@ -147,6 +156,7 @@ Two of the 14,108 plays stay in the air longer than 4 s and cause 14% of the squ
 | 2026-11-12 | Moved to the `ceng313-2026` organization; notebook reorganized into the 7 required sections (duplicates, outliers, target distribution, preprocessing rationale, Kaggle submission); score screenshot in `submissions/` |
 | 2026-12-24 | Assignment 2 started: interaction features and mirror augmentation, ablation against B7 (OOF RMSE 0.737 → 0.681) |
 | 2026-12-25 | LightGBM with velocity target and clamp for very long flights, hyperparameter tuning, path smoothing (OOF RMSE 0.681 → 0.630) |
+| 2026-12-26 | GRU encoder-decoder on the pre-pass movement (OOF RMSE 0.630 → 0.588) |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
