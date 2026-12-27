@@ -4,7 +4,7 @@
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
 **Current Kaggle score:** private RMSE **0.68028** (late submission – the competition is closed, so the score is
-not ranked on the leaderboard). Best cross-validated model so far: **0.588** yd (GRU encoder-decoder,
+not ranked on the leaderboard). Best cross-validated model so far: **0.573** yd (ensemble of 2 GRUs and LightGBM,
 Assignment 2 – not submitted to Kaggle yet).
 
 ## Team
@@ -39,7 +39,7 @@ GROUP63_CENG313/
 ├── requirements.txt                 # Python packages used
 ├── .gitignore                       # excludes data/
 ├── assignment1_eda_baseline.ipynb   # Assignment 1: EDA & baselines (executed in Colab, outputs saved)
-├── assignment2_solution.ipynb       # Assignment 2: improved solution (in progress, due 30 Dec)
+├── assignment2_solution.ipynb       # Assignment 2: improved solution
 ├── src/
 │   ├── __init__.py                  # empty, makes src importable
 │   ├── data.py                      # loading, direction normalization, preprocessing / feature tables
@@ -47,8 +47,10 @@ GROUP63_CENG313/
 │   └── utils.py                     # metric, game-grouped cross-validation, plotting
 ├── data/                            # NOT committed – competition data is downloaded here (see below)
 ├── submissions/                     # Kaggle submission score screenshots
-├── kaggle/submission_baseline.ipynb # offline Kaggle notebook used for the late submission (code competition)
-├── tools/make_kaggle_notebook.py    # builds the Kaggle notebook from src/
+├── kaggle/submission_baseline.ipynb # offline Kaggle notebook of the Assignment 1 late submission (code competition)
+├── kaggle/submission_ensemble.ipynb # offline Kaggle notebook of the Assignment 2 ensemble (loads trained weights)
+├── tools/train_final_model.py       # trains the final ensemble on all weeks and saves the weights
+├── tools/make_kaggle_notebook.py    # builds kaggle/submission_ensemble.ipynb from src/
 ├── results/                         # cross-validation result tables
 └── reports/figures/                 # figures exported by the notebook
 ```
@@ -74,10 +76,13 @@ Direct link: [open `assignment1_eda_baseline.ipynb` in Colab](https://colab.rese
 3. *Runtime → Run all* and upload `kaggle.json` when asked; the data is downloaded with the Kaggle API.
    The full run takes ~10–15 minutes on the free CPU runtime.
 
+**Assignment 2:** [open `assignment2_solution.ipynb` in Colab](https://colab.research.google.com/github/ceng313-2026/GROUP63_CENG313/blob/main/assignment2_solution.ipynb)
+and run it the same way. Choose *Runtime → Change runtime type → GPU* first: it trains neural networks and takes about 3 hours on a 2-core CPU.
+
 **Locally**
 ```bash
 pip install -r requirements.txt   # after downloading the data as described above
-jupyter notebook assignment1_eda_baseline.ipynb
+jupyter notebook assignment1_eda_baseline.ipynb   # or assignment2_solution.ipynb
 ```
 
 ## Approach (Assignment 1)
@@ -112,7 +117,18 @@ Main EDA findings
 - Constant velocity is accurate for ~5 frames; afterwards defenders deviate more than receivers (they react to the throw).
 - Passes longer than 2 s are ~20% of the rows but ~70% of the squared error of the best baseline.
 
-## Results – Assignment 2 (in progress)
+## Results – Assignment 2
+| Step | OOF RMSE | without the 2 plays > 4 s |
+|---|---|---|
+| B7 baseline | 0.737 | 0.672 |
+| + interaction features + mirroring | 0.681 | 0.632 |
+| LightGBM with velocity target, clamp and smoothing | 0.630 | 0.606 |
+| GRU encoder-decoder | 0.588 | 0.543 |
+| **Ensemble: 2 GRUs (80%) + LightGBM (20%)** | **0.573** | **0.534** |
+
+![All models](reports/figures/14_a2_all_models.png)
+
+### Step by step
 Same trees, hyperparameters and folds as B7; only the two additions change ([notebook](assignment2_solution.ipynb)).
 
 | Model | OOF RMSE | vs baseline |
@@ -138,7 +154,7 @@ Two of the 14,108 plays stay in the air longer than 4 s and cause 14% of the squ
 
 ![LightGBM and smoothing](reports/figures/12_a2_lightgbm_smoothing.png)
 
-Finally a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw and predicts the whole path at once:
+Then a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw and predicts the whole path at once:
 
 | Model | OOF RMSE | without the 2 plays > 4 s |
 |---|---|---|
@@ -157,6 +173,7 @@ Finally a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw
 | 2026-12-24 | Assignment 2 started: interaction features and mirror augmentation, ablation against B7 (OOF RMSE 0.737 → 0.681) |
 | 2026-12-25 | LightGBM with velocity target and clamp for very long flights, hyperparameter tuning, path smoothing (OOF RMSE 0.681 → 0.630) |
 | 2026-12-26 | GRU encoder-decoder on the pre-pass movement (OOF RMSE 0.630 → 0.588) |
+| 2026-12-27 | Ensemble of two GRUs and LightGBM (OOF RMSE 0.588 → 0.573); Kaggle notebook that loads trained weights |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
