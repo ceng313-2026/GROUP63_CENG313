@@ -411,7 +411,7 @@ class GRUTrajectory(BaselineModel):
         from torch import nn
         h, p = self.hidden, self.dropout
         n_static = len(self.EVEN + self.ODD) + 4 + len(POSITIONS)
-        n_seq, n_step = self.sequences["x"].shape[2], len(self.STEP_EVEN + self.STEP_ODD)
+        n_seq, n_step = len(SEQ_MIRROR), len(self.STEP_EVEN + self.STEP_ODD)
 
         class Net(nn.Module):
             def __init__(self):
@@ -500,3 +500,68 @@ class GRUTrajectory(BaselineModel):
         z = out[sample, step]
         return _clip(clamped["x"].to_numpy() + clamped["cv_dx"].to_numpy() + z[:, 0],
                      clamped["y"].to_numpy() + clamped["cv_dy"].to_numpy() + z[:, 1])
+
+    # ---- saving and loading without pickling Python objects
+    def get_state(self) -> dict:
+        import torch
+        return {"hidden": self.hidden, "dropout": self.dropout, "max_frames": self.max_frames, "epochs": self.epochs, "seed": self.seed,
+                "scales": {k: torch.tensor(getattr(self, k)) for k in ("seq_std", "st_mean", "st_std", "step_std")},
+                "net": {k: v.cpu() for k, v in self.net.state_dict().items()}}
+
+    @classmethod
+    def from_state(cls, state: dict) -> "GRUTrajectory":
+        m = cls(None, hidden=state["hidden"], dropout=state["dropout"], max_frames=state["max_frames"],
+                epochs=state["epochs"], seed=state["seed"])
+        for k, v in state["scales"].items():
+            setattr(m, k, v.numpy())
+        m.device = "cpu"
+        m.net = m._build()
+        m.net.load_state_dict(state["net"])
+        return m
+
+
+# --------------------------------------------------------------------------- ensemble
+def blend(gru_preds, lgbm_pred: Pred, weight: float) -> Pred:
+    """``weight`` * mean of the GRU predictions + (1 - ``weight``) * LightGBM prediction."""
+    return tuple(weight * np.mean([p[k] for p in gru_preds], axis=0) + (1 - weight) * np.asarray(lgbm_pred[k]) for k in (0, 1))
+
+
+class Ensemble(BaselineModel):
+    """GRUs trained with different seeds, averaged, and blended with the smoothed LightGBM model."""
+    name = "Ensemble"
+    trainable = True
+
+    def __init__(self, sequences: Optional[dict] = None, weight: float = 0.8, seeds=(42, 1), epochs: int = 40, lam: float = 3.0,
+                 n_estimators: int = 1200):
+        self.weight, self.lam = weight, lam
+        self.lgbm = LGBMVelocity(n_estimators=n_estimators)
+        self.grus = [GRUTrajectory(sequences, epochs=epochs, seed=s) for s in seeds]
+
+    def fit(self, rows):
+        self.lgbm.fit(rows)
+        for g in self.grus:
+            g.fit(rows)
+        return self
+
+    def predict(self, rows, sequences: Optional[dict] = None):
+        """``sequences`` replaces the training sequences, e.g. for the plays of the test set."""
+        for g in self.grus:
+            g.sequences = sequences or g.sequences
+        trees = smooth_paths(rows, *self.lgbm.predict(rows), self.lam)
+        return blend([g.predict(rows) for g in self.grus], trees, self.weight)
+
+    def save(self, path: str):
+        import torch
+        torch.save({"weight": self.weight, "lam": self.lam, "max_frames": self.lgbm.max_frames,
+                    "lgbm": [m.model_to_string() for m in self.lgbm.models], "grus": [g.get_state() for g in self.grus]}, path)
+
+    @classmethod
+    def load(cls, path: str) -> "Ensemble":
+        import lightgbm as lgb
+        import torch
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        m = cls(weight=state["weight"], lam=state["lam"], seeds=())
+        m.lgbm.max_frames = state["max_frames"]
+        m.lgbm.models = [lgb.Booster(model_str=t) for t in state["lgbm"]]
+        m.grus = [GRUTrajectory.from_state(g) for g in state["grus"]]
+        return m
