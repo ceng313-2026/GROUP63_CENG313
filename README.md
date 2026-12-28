@@ -4,7 +4,8 @@
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
 **Current Kaggle score:** private RMSE **0.53971** (Assignment 2 ensemble; Assignment 1: 0.68028).
-These are late submissions: the competition is closed, so the scores are not ranked on the leaderboard. Cross-validated: **0.573** yd (ensemble of 2 GRUs and LightGBM).
+These are late submissions: the competition is closed, so the scores are not ranked on the leaderboard. Cross-validated: **0.586** yd
+(ensemble of 2 GRUs and LightGBM, Colab run; 0.573 in an earlier CPU run with the settings of the submitted model).
 
 ## Team
 | Name | Student ID | GitHub |
@@ -76,7 +77,8 @@ Direct link: [open `assignment1_eda_baseline.ipynb` in Colab](https://colab.rese
    The full run takes ~10–15 minutes on the free CPU runtime.
 
 **Assignment 2:** [open `assignment2_solution.ipynb` in Colab](https://colab.research.google.com/github/ceng313-2026/GROUP63_CENG313/blob/main/assignment2_solution.ipynb)
-and run it the same way. Choose *Runtime → Change runtime type → GPU* first: it trains neural networks and takes about 3 hours on a 2-core CPU.
+and run it the same way. Choose *Runtime → Change runtime type → GPU* first: it trains neural networks. The full run took about
+50 minutes on a T4 GPU with high RAM; on a 2-core CPU it takes about 3 hours.
 
 **Locally**
 ```bash
@@ -117,13 +119,15 @@ Main EDA findings
 - Passes longer than 2 s are ~20% of the rows but ~70% of the squared error of the best baseline.
 
 ## Results – Assignment 2
+5-fold OOF RMSE of the Google Colab run (T4 GPU) saved in the [notebook](assignment2_solution.ipynb).
+
 | Step | OOF RMSE | without the 2 plays > 4 s |
 |---|---|---|
-| B7 baseline | 0.737 | 0.672 |
-| + interaction features + mirroring | 0.681 | 0.632 |
-| LightGBM with velocity target, clamp and smoothing | 0.630 | 0.606 |
-| GRU encoder-decoder | 0.588 | 0.543 |
-| **Ensemble: 2 GRUs (80%) + LightGBM (20%)** | **0.573** | **0.534** |
+| B7 baseline | 0.734 | 0.673 |
+| + interaction features + mirroring | 0.676 | 0.632 |
+| LightGBM with velocity target, clamp and smoothing | 0.628 | 0.605 |
+| GRU encoder-decoder | 0.600 | 0.552 |
+| **Ensemble: 2 GRUs (80%) + LightGBM (20%)** | **0.586** | **0.545** |
 
 ![All models](reports/figures/14_a2_all_models.png)
 
@@ -132,10 +136,10 @@ Same trees, hyperparameters and folds as B7; only the two additions change ([not
 
 | Model | OOF RMSE | vs baseline |
 |---|---|---|
-| B7 baseline (re-run in the same environment) | 0.737 | – |
-| + interaction features (receiver, nearest opponent, race to the ball) | 0.698 | -5.4% |
-| + mirror augmentation (y → 53.3 − y, both views averaged) | 0.723 | -1.9% |
-| + both | **0.681** | **-7.7%** |
+| B7 baseline (re-run in the same environment) | 0.734 | – |
+| + interaction features (receiver, nearest opponent, race to the ball) | 0.695 | -5.3% |
+| + mirror augmentation (y → 53.3 − y, both views averaged) | 0.715 | -2.5% |
+| + both | **0.676** | **-7.9%** |
 
 ![Ablation](reports/figures/11_a2_ablation.png)
 
@@ -143,13 +147,13 @@ Then LightGBM with a velocity target (residual / t), hyperparameters tuned on on
 
 | Model | OOF RMSE | without the 2 plays > 4 s |
 |---|---|---|
-| B7 baseline | 0.737 | 0.672 |
-| GBDT + interactions + mirroring | 0.681 | 0.632 |
-| LightGBM velocity, no clamp for very long flights | 0.659 | 0.606 |
-| LightGBM velocity | 0.631 | 0.606 |
-| LightGBM velocity + path smoothing | **0.630** | **0.606** |
+| B7 baseline | 0.734 | 0.673 |
+| GBDT + interactions + mirroring | 0.676 | 0.632 |
+| LightGBM velocity, no clamp for very long flights | 0.661 | 0.605 |
+| LightGBM velocity | 0.629 | 0.605 |
+| LightGBM velocity + path smoothing | **0.628** | **0.605** |
 
-Two of the 14,108 plays stay in the air longer than 4 s and cause 14% of the squared error of the GBDT model, so both scores are reported.
+Two of the 14,108 plays stay in the air longer than 4 s and cause 13% of the squared error of the GBDT model, so both scores are reported.
 
 ![LightGBM and smoothing](reports/figures/12_a2_lightgbm_smoothing.png)
 
@@ -157,8 +161,8 @@ Then a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw an
 
 | Model | OOF RMSE | without the 2 plays > 4 s |
 |---|---|---|
-| LightGBM velocity + path smoothing | 0.630 | 0.606 |
-| GRU encoder-decoder | **0.588** | **0.543** |
+| LightGBM velocity + path smoothing | 0.628 | 0.605 |
+| GRU encoder-decoder | **0.600** | **0.552** |
 
 ![Error analysis](reports/figures/13_a2_error_analysis.png)
 
@@ -174,6 +178,7 @@ Then a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw an
 | 2026-12-26 | GRU encoder-decoder on the pre-pass movement (OOF RMSE 0.630 → 0.588) |
 | 2026-12-27 | Ensemble of two GRUs and LightGBM (OOF RMSE 0.588 → 0.573); Kaggle notebook that loads trained weights |
 | 2026-12-28 | Second late submission: private RMSE 0.680 → 0.540 |
+| 2026-12-28 | Assignment 2 notebook executed in Google Colab (T4 GPU); result tables updated to this run (ensemble 0.586, GRUs trained for 20 instead of 40 epochs). Earlier log entries show the CPU runs |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
