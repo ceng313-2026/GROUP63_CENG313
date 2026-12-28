@@ -3,9 +3,8 @@
 > CENG313 term project · **Group 63** (single-member group) · repository in the course organization
 > [`ceng313-2026`](https://github.com/ceng313-2026/GROUP63_CENG313).
 
-**Current Kaggle score:** private RMSE **0.68028** (late submission – the competition is closed, so the score is
-not ranked on the leaderboard). Best cross-validated model so far: **0.573** yd (ensemble of 2 GRUs and LightGBM,
-Assignment 2 – not submitted to Kaggle yet).
+**Current Kaggle score:** private RMSE **0.53971** (Assignment 2 ensemble; Assignment 1: 0.68028).
+These are late submissions: the competition is closed, so the scores are not ranked on the leaderboard. Cross-validated: **0.573** yd (ensemble of 2 GRUs and LightGBM).
 
 ## Team
 | Name | Student ID | GitHub |
@@ -174,11 +173,13 @@ Then a GRU encoder-decoder (PyTorch) that reads the last 2 s before the throw an
 | 2026-12-25 | LightGBM with velocity target and clamp for very long flights, hyperparameter tuning, path smoothing (OOF RMSE 0.681 → 0.630) |
 | 2026-12-26 | GRU encoder-decoder on the pre-pass movement (OOF RMSE 0.630 → 0.588) |
 | 2026-12-27 | Ensemble of two GRUs and LightGBM (OOF RMSE 0.588 → 0.573); Kaggle notebook that loads trained weights |
+| 2026-12-28 | Second late submission: private RMSE 0.680 → 0.540 |
 
 ## Kaggle submission history
 | Date | Notebook / model | Public score | Private score | Note |
 |---|---|---|---|---|
 | 2026-11-10 | `kaggle/submission_baseline.ipynb` v3 – GBDT residual baseline (B7) | – | 0.68028 | Late submission (not ranked); CV RMSE 0.732; [screenshot](submissions/kaggle_late_submission_v3.png) |
+| 2026-12-28 | `kaggle/submission_ensemble.ipynb` v2 – ensemble of 2 GRUs and LightGBM | – | **0.53971** | Late submission (not ranked); CV RMSE 0.573; [screenshot](submissions/kaggle_late_submission_ensemble.png) |
 
 Kaggle displays only a private score for late submissions to this (closed) competition, so the public score is left empty.
 
